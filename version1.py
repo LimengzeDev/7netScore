@@ -106,7 +106,7 @@ class ScoreQuery:
         params = {
             'startIndex': 0,
             'rows': 5,
-            'studentName': '李孟泽',
+            'studentName': 'test',
             'schoolGuid': 'd5a1557c-ba46-4c4f-949f-c6fb0a153626',
             'grade': 'G1'
         }
@@ -259,7 +259,6 @@ class ScoreQuery:
                     print(f"{i}. {exam['examName']} ({exam['type']})")
                     print(f"   时间: {exam['time']}")
                     print(f"   examGuid: {exam['examGuid']}")
-                    print(f"   成绩: {exam.get('score', '无')}")
                     print(f"   参加人数: {total}\n")
             return
 
