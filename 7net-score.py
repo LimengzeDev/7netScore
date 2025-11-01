@@ -31,6 +31,7 @@ class ScoreQuery:
         self.login_url = "https://szone-my.7net.cc/login"
         self.score_url = "https://szone-score.7net.cc/Question/SubjectGrade"
         self.exam_url = "https://szone-score.7net.cc/exam/getClaimExams"
+        self.name_query_url = "https://szone-score.7net.cc/Question/SubjectRead"  # 姓名查询API
         self.login_payload = {
             'password': "MTIzNDU2Nzg5e01UZ3lNalUyTURVME1qRjdjM3B2Ym1WOX0=",
             'userCode': "13803504690"
@@ -53,6 +54,30 @@ class ScoreQuery:
             'vip': "1",
             'compareClassAvg': "1",
             'schoolGuid': "d5a1557c-ba46-4c4f-949f-c6fb0a153626",
+            'subjectCount': "6"
+        }
+        self.name_query_payload_template = {
+            'examGuid': "",
+            'code': "0",
+            'question': '{"asiresponse":"7e7b874b-2d29-46c0-b586-93180ca7ab26"}',
+            'studentCode': "",
+            'subject': "语文",
+            'srcSubject': "语文",
+            'schoolRuCode': "3601002",
+            'myScore': "0",
+            'isUnion': "false",
+            'ruCode': "3601002",
+            'examType': "2",
+            'examSchoolGuid': "d5a1557c-ba46-4c4f-949f-c6fb0a153626",
+            'isMock': "false",
+            'unitCode': "",
+            'grade': "G1",
+            'studentName': "",
+            'fullScore': "150",
+            'vip': "1",
+            'compareClassAvg': "1",
+            'schoolGuid': "d5a1557c-ba46-4c4f-949f-c6fb0a153626",
+            'ths': "",
             'subjectCount': "6"
         }
         self.should_exit = False
@@ -249,6 +274,62 @@ class ScoreQuery:
                         await asyncio.sleep(1 * attempt)
                         continue
                     print(f"请求出错: {str(e)}")
+                    return None
+            return None
+
+    async def get_student_name(self, student_code, exam_guid):
+        """获取学生姓名"""
+        if self.should_exit:
+            return None
+            
+        payload = self.name_query_payload_template.copy()
+        payload['studentCode'] = student_code
+        payload['examGuid'] = exam_guid
+        payload['unitCode'] = student_code[:4]  # 使用学号前4位作为unitCode
+        
+        async with self.semaphore:  # 使用信号量控制并发
+            for attempt in range(self.RETRIES + 1):
+                try:
+                    async with self.session.post(
+                        self.name_query_url,
+                        data=payload,
+                        headers=self.get_headers(),
+                        ssl=self.ssl_context
+                    ) as response:
+                        # 获取响应内容类型
+                        content_type = response.headers.get('Content-Type', '').lower()
+                        
+                        if 'application/json' in content_type:
+                            response_data = await response.json()
+                        else:
+                            # 对于非JSON响应，先获取文本内容然后尝试解析JSON
+                            text = await response.text()
+                            try:
+                                response_data = json.loads(text)
+                            except json.JSONDecodeError:
+                                # 如果解析失败，记录原始响应内容
+                                if attempt < self.RETRIES:
+                                    await asyncio.sleep(1 * attempt)
+                                    continue
+                                return None
+                        
+                        if response_data.get('status') == 200:
+                            read_text = response_data['data'].get('read', '')
+                            # 从响应文本中提取姓名（"同学"之前的文本）
+                            if '同学' in read_text:
+                                name = read_text.split('同学')[0]
+                                return name
+                            else:
+                                return None
+                        else:
+                            if attempt < self.RETRIES:
+                                await asyncio.sleep(1 * attempt)
+                                continue
+                            return None
+                except Exception as e:
+                    if attempt < self.RETRIES:
+                        await asyncio.sleep(1 * attempt)
+                        continue
                     return None
             return None
 
@@ -1433,61 +1514,100 @@ class ScoreQuery:
             print("未获取到有效学生数据，无法生成学生文件")
             return False
         
-        # 读取现有的students.txt文件
-        existing_students = {}
-        try:
-            with open('students.txt', 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    if '/' in line:
-                        student_id, name = line.split('/', 1)
-                    else:
-                        student_id = line
-                        name = "未知姓名"
-                    existing_students[student_id] = name
-            print(f"读取现有students.txt，共 {len(existing_students)} 名学生")
-        except FileNotFoundError:
-            print("未找到现有的students.txt文件，将创建新文件")
-        
-        # 处理结果，构建新的学生字典
-        new_students = {}
-        for score_value, data in results:
-            student_id = data['student_code']
-            # 如果学生已在现有文件中，使用现有姓名，否则使用"未知姓名"
-            if student_id in existing_students:
-                new_students[student_id] = existing_students[student_id]
-            else:
-                new_students[student_id] = "未知姓名"
-        
         # 按班级和学号排序
-        def sort_key(student_id):
+        def sort_key(student_code):
             # 学号格式: 24010101，其中24是年级，01是班级，01是学号
-            class_num = int(student_id[2:4])
-            student_num = int(student_id[4:6])
+            class_num = int(student_code[2:4])
+            student_num = int(student_code[4:6])
             return (class_num, student_num)
         
-        sorted_students = sorted(new_students.items(), key=lambda x: sort_key(x[0]))
+        # 直接使用结果中的学生数据，只保存成功获取的学生
+        sorted_students = sorted([(data['student_code'], data['extra_info']) for score_value, data in results], 
+                                key=lambda x: sort_key(x[0]))
         
         # 写入新的学生文件
         with open('students_new.txt', 'w', encoding='utf-8') as f:
-            for student_id, name in sorted_students:
-                f.write(f"{student_id}/{name}\n")
+            for student_code, name in sorted_students:
+                f.write(f"{student_code}/{name}\n")
         
         print(f"已生成新的学生文件: students_new.txt，共 {len(sorted_students)} 名学生")
         
-        # 统计变更情况
-        added_count = len([sid for sid in new_students if sid not in existing_students])
-        removed_count = len([sid for sid in existing_students if sid not in new_students])
-        unchanged_count = len([sid for sid in new_students if sid in existing_students])
+        return True
+
+    async def generate_student_file_with_names(self, exam_guid):
+        """自动生成包含学生姓名的学号文件"""
+        print("开始自动生成包含学生姓名的学号文件...")
+        print(f"使用前缀: 2401，examGuid: {exam_guid}")
         
-        print(f"变更统计:")
-        print(f"  - 新增学生: {added_count} 名")
-        print(f"  - 删除学生: {removed_count} 名") 
-        print(f"  - 保留学生: {unchanged_count} 名")
+        # 生成所有学号
+        student_codes = []
+        generator = self.generate_student_codes("2401")
+        for _ in range(37 * 60):  # 37个班级 * 60个学生
+            student_codes.append(next(generator))
+        
+        # 获取学生姓名
+        student_names = {}
+        start_time = time.time()
+        total_count = len(student_codes)
+        
+        print(f"开始获取 {total_count} 名学生的姓名...")
+        
+        tasks = []
+        for student_code in student_codes:
+            if self.should_exit:
+                break
+            tasks.append(self.get_student_name_async(student_code, exam_guid, student_names))
+        
+        # 批量执行任务
+        if tasks:
+            await asyncio.gather(*tasks)
+        
+        elapsed_time = time.time() - start_time
+        print(f"\n姓名查询完成! 耗时: {elapsed_time:.2f}秒, 成功获取 {len(student_names)} 名学生姓名")
+        
+        # 只保留成功获取到姓名的学生（姓名不为None）
+        valid_students = {code: name for code, name in student_names.items() if name is not None}
+        
+        if not valid_students:
+            print("未获取到有效学生姓名，无法生成学生文件")
+            return False
+        
+        # 按班级和学号排序
+        def sort_key(student_code):
+            # 学号格式: 24010101，其中24是年级，01是班级，01是学号
+            class_num = int(student_code[2:4])
+            student_num = int(student_code[4:6])
+            return (class_num, student_num)
+        
+        sorted_students = sorted(valid_students.items(), key=lambda x: sort_key(x[0]))
+        
+        # 写入新的学生文件
+        with open('students_new.txt', 'w', encoding='utf-8') as f:
+            for student_code, name in sorted_students:
+                f.write(f"{student_code}/{name}\n")
+        
+        print(f"已生成包含姓名的学生文件: students_new.txt，共 {len(sorted_students)} 名学生")
+        
+        # 统计
+        print(f"成功获取姓名的学生: {len(valid_students)} 名")
         
         return True
+
+    async def get_student_name_async(self, student_code, exam_guid, student_names):
+        """异步获取学生姓名"""
+        try:
+            name = await self.get_student_name(student_code, exam_guid)
+            # 只有成功获取到姓名时才保存
+            if name:
+                student_names[student_code] = name
+                return True
+            else:
+                # 不保存没有获取到姓名的学生
+                return False
+        except Exception as e:
+            print(f"获取学生 {student_code} 姓名出错: {str(e)}")
+            # 不保存出错的学生
+            return False
 
     async def process_with_new_file(self, exam_guid, form_format=None, by_class=False):
         """使用新生成的学生文件进行处理"""
@@ -1544,7 +1664,8 @@ class ScoreQuery:
             parser.add_argument('--n', help='自动生成学号范围查询(后接4位数字前缀)', type=str)
             parser.add_argument('--form', help='输出表格格式，可选csv或xls', type=str, choices=['csv', 'xls'])
             parser.add_argument('--class', help='按班级分类处理', action='store_true', dest='by_class')
-            parser.add_argument('--auto', help='自动生成学生学号文件并处理', action='store_true')  # 新增auto参数
+            parser.add_argument('--auto', help='自动生成学生学号文件并处理', action='store_true')
+            parser.add_argument('--auto-query', help='自动获取学生姓名并生成包含姓名的学生文件', action='store_true')  # 新增auto-query参数
             args = parser.parse_args()
 
             # 创建异步会话
@@ -1584,6 +1705,19 @@ class ScoreQuery:
                 return
 
             self.base_payload['examGuid'] = exam_guid
+
+            # 处理--auto-query参数
+            if args.auto_query:
+                print("=== 自动查询模式（获取学生姓名） ===")
+                # 第一步：生成包含姓名的学生文件
+                success = await self.generate_student_file_with_names(exam_guid)
+                if not success:
+                    return
+                
+                # 第二步：使用新文件进行处理
+                print("\n=== 使用包含姓名的学生文件进行处理 ===")
+                await self.process_with_new_file(exam_guid, args.form, args.by_class)
+                return
 
             # 处理--auto参数
             if args.auto:
